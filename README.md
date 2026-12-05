@@ -1,12 +1,12 @@
 # Media events with signed delivery
 
-This small TypeScript service follows the shape of a Next.js backend route: take the raw webhook body, verify the signature before you parse anything, validate the event with zod, then publish a single queue message for the worker. The business input is a media event with `event_id`, `asset_id`, `creator_id`, `source_url`, and `operation`; the visible outcome is one accepted queue message, while a repeated `event_id` gets ignored.
+This small TypeScript service is shaped like a Next.js backend route: accept the raw webhook body, verify its signature before parsing it, validate the event with zod, then publish one queue message for the worker. The business input is a media event with `event_id`, `asset_id`, `creator_id`, `source_url`, and `operation`; the visible result is one accepted queue message, while a repeated `event_id` is ignored.
 
 ## The decision
 
-The ADR here is a registered platform webhook feeding an Infrai queue. A hand-rolled receiver keeps control of the HTTP edge, but retry behavior and the dead-letter path belong to the queue where they should. Svix would introduce another delivery system. A fully in-house receiver would also need its own retry state. In this setup, the same key and base URL cover webhook registration and queue calls, so the Next.js app keeps one credential boundary for both sets of operations.
+The ADR choice is a registered platform webhook feeding an Infrai queue. A hand-written receiver keeps ownership of the HTTP boundary but leaves delivery retries and the dead-letter path to the queue. Svix would add a separate delivery system; an in-house receiver would need its own retry state. Here the same key and base URL are used for webhook registration and queue calls, so the Next.js app has one credential boundary for both capability groups.
 
-The ordering that matters lives in `acceptMediaEvent`: HMAC verification runs against the exact raw bytes, zod validation comes after that, and the event id is persisted before publish. That is the easy failure mode when porting this into a Next.js route, because parsing `request.json()` first destroys the raw body you need to verify the signature.
+The important ordering is in `acceptMediaEvent`: HMAC verification happens on the exact raw bytes, zod parsing happens second, and the event id is recorded before publishing. That is the gotcha when moving this into a Next.js route, because parsing `request.json()` first loses the raw body needed for signature verification.
 
 ## Run the concrete path
 
@@ -17,9 +17,9 @@ npm install
 INFRAI_API_KEY=your-key npm start
 ```
 
-On startup, the script registers the webhook, creates a separate DLQ, and creates `media-events` with `dead_letter_queue` and `max_retries`. The registration response must include `data.webhook_id`; that id is what you use later to inspect deliveries or delete the registration.
+The startup script registers the webhook, creates a separate DLQ, and creates `media-events` with `dead_letter_queue` and `max_retries`. The registration response must include `data.webhook_id`; that id is the handle used for later delivery inspection or deletion.
 
-The client checks the Infrai envelope before trusting HTTP status alone. A rejected envelope turns into `InfraiError`, and 429 responses use `Retry-After` when supplied, with exponential backoff around it. Write requests include an event id so a retry does not enqueue the same delivery twice.
+The client reads the Infrai envelope before considering HTTP status. A rejected envelope becomes `InfraiError`, and 429 responses use `Retry-After` when supplied with exponential backoff. Write requests carry an event id so a retry does not publish the same delivery twice.
 
 ## Verify the decision locally
 
@@ -29,18 +29,18 @@ The focused test signs one `transcode` event, expects `asset-7` to be accepted, 
 npm test
 ```
 
-For account controls, create a separate temporary key before testing key rotation or revocation. The clear key is returned once only: save it at creation time, because you cannot fetch it again later. This example does not rotate or revoke the key used by the service.
+For account controls, create a separate temporary key before experimenting with key rotation or revocation. The clear key is returned only once: store it when created because it cannot be retrieved a second time. This example does not rotate or revoke the key that runs the service.
 
-The example uses plain REST through a small typed client, with one key and one bill covering both webhook and queue calls. It stops at the request boundary and leaves media processing and creator delivery to the worker that consumes `media-events`.
+The example uses plain REST through a small typed client, with one key and one bill covering the webhook and queue calls. It stops at the request boundary and leaves media processing and creator delivery to the worker that consumes `media-events`.
 
 ## Production notes: Media Platform Events
 
-The example above stays intentionally small. For real use, there are a few things to wire in. The notes below are specific to Media Platform Events.
+The example above is intentionally minimal. A few things to wire up for real use: The details below apply to Media Platform Events.
 
 **Account & key**
 
-**Media Platform Events:** Create a key at the [Infrai console](https://infrai.cc). You get one wallet for AI, email, storage, and more, each exposed as a plain REST call. Managing credit and limits: https://docs.infrai.cc.
+**Media Platform Events:** Create a key at the [Infrai console](https://infrai.cc) — one wallet for AI, email, storage and more, each a plain REST call. Managing credit and limits: https://docs.infrai.cc.
 
 **Media Platform Events: Scheduled / background work**
-- **Media Platform Events:** Server-side jobs keep running and **consuming credit**. Watch `GET /v1/account/usage` and set an auto-recharge threshold.
-- **Media Platform Events:** Keep handlers idempotent and rely on the queue's ack/retry behavior so a redelivery does not process the same work twice.
+- **Media Platform Events:** Server-side jobs keep running and **consuming credit** — monitor `GET /v1/account/usage` and set an auto-recharge threshold.
+- **Media Platform Events:** Make handlers idempotent and use the queue's ack/retry so a redelivery doesn't double-process.
